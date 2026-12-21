@@ -1,0 +1,61 @@
+# Figma → 公众号
+
+Design a WeChat Official Account article (公众号推文) in Figma, then paste it into the 公众号 editor as real, editable text with images. No 秀米, no long images.
+
+There are two ways to use this repo:
+
+- **Figma plugin** (`figma-plugin/`): for everyone. Select the article frame, click Convert, then click 复制到公众号 and paste.
+- **Claude Code skill** (`.claude/skills/wechat-article/`): for hand-tuned articles. Claude reads the frame through the Figma MCP and writes the HTML, following the same rules.
+
+## Install the plugin (once per person)
+
+1. Open the **Figma desktop app**. Development plugins only run there.
+2. Go to Menu → **Plugins → Development → Import plugin from manifest…**
+3. Choose `figma-plugin/manifest.json` from this repo.
+4. Run it from **Plugins → Development → Figma → 公众号**.
+
+To update, `git pull`. The plugin reloads the files on its next run.
+
+## Designing the frame
+
+The plugin copies the design as it is in Figma: fonts, sizes, weights, colors and spacing come from your layers. Everything scales so the frame width becomes the phone's article width, which is 360px.
+
+| In Figma | Becomes |
+|---|---|
+| **Article frame** with *vertical auto layout* | The article. Its fill is the background, and each child is one block. |
+| Auto-layout frame | A box: fill becomes background, stroke becomes border, plus padding, spacing and alignment |
+| Horizontal auto layout | Side-by-side columns |
+| Text layer | Real text. Mixed styles, bullet or numbered lists, alignment and repeated spaces (ASCII art works) are kept. |
+| Image fill, vector, group, gradient, or a frame *without* auto layout | Exported as one image and embedded |
+| Any layer named `img/…` | Forced to export as one image. Use this for overlapping or layered decoration. |
+| Absolutely positioned layer | **Skipped**, with a warning. WeChat removes positioning. |
+
+Sizing: make the article frame **750px wide** and set body text at **30px**. On the phone that's 15px, the 公众号 default. Smaller text in Figma stays small.
+
+Fonts: readers only see fonts installed on their phone, usually PingFang or the system font. The plugin writes your Figma font first, then a fallback of the same kind (sans-serif, serif or monospace). If an exact display font matters, put that text in an `img/…` layer.
+
+## Pasting into 公众号
+
+1. Click **复制到公众号** in the plugin, then paste into the body of a new article in the 公众号 editor.
+2. Images are embedded in the copied HTML, and WeChat uploads them when you paste. Exports over about 1.5MB get a warning; name the layer `*.jpg` to shrink it.
+3. With "Keep colors in dark mode" on, WeChat shows a **内容结构检测 `darkmode-no-gradient`** notice. It doesn't block anything; click **继续插入**. Turn the option off if you'd rather let dark mode recolor the backgrounds.
+4. Always check the phone preview in **both light and dark mode** before publishing.
+
+## WeChat rules (learned by testing, not from official docs)
+
+- Only inline `style` survives. `<style>`, classes, ids, scripts, forms and CSS `position` are removed.
+- Line breaks inside `white-space: pre` collapse. Write each line as its own paragraph, with `&nbsp;` for spaces.
+- Background colors, `font-family`, flexbox and borders survive.
+- Dark mode recolors `background-color` (red turns grey) but leaves `background-image` alone, so the plugin adds a one-color gradient.
+- The outermost wrapper may be removed on paste. Each top-level block therefore repaints the background and uses padding rather than margins, so no white shows between blocks.
+- External links lose their `href`. Write URLs as text, or use 阅读原文.
+- The page around the article (headline, author line, comments) always uses WeChat's own white or black.
+
+## Repo layout
+
+```
+figma-plugin/        manifest.json, code.js (converter), ui.html (preview + copy)
+.claude/skills/      Claude Code skill: the same rules, for hand-tuned articles
+examples/tea-room-9/ the hand-built 茶水间[9] article (python3 build.py article → article.html)
+test/mock-run.js     runs the converter on a mock Figma frame: node test/mock-run.js
+```

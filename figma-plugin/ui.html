@@ -1,0 +1,77 @@
+<style>
+  :root { --bg: var(--figma-color-bg, #fff); --fg: var(--figma-color-text, #222); --muted: var(--figma-color-text-secondary, #777); --border: var(--figma-color-border, #e5e5e5); }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 12px/1.5 -apple-system, "PingFang SC", sans-serif; background: var(--bg); color: var(--fg); }
+  .bar { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 10px 12px; background: var(--bg); border-bottom: 1px solid var(--border); }
+  button { font: inherit; padding: 6px 10px; border-radius: 5px; border: 1px solid var(--border); background: transparent; color: var(--fg); cursor: pointer; }
+  button.primary { background: #07c160; border-color: #07c160; color: #fff; }
+  button:disabled { opacity: .4; cursor: default; }
+  label { display: flex; gap: 4px; align-items: center; color: var(--muted); }
+  #status { width: 100%; color: var(--muted); }
+  #warnings { margin: 10px 12px 0; padding: 0; list-style: none; }
+  #warnings li { margin: 0 0 6px; padding: 6px 8px; border-radius: 4px; background: rgba(255,170,0,.14); }
+  .phone { width: 360px; margin: 12px auto 24px; background: #fff; box-shadow: 0 1px 8px rgba(0,0,0,.18); }
+  .phone.empty { padding: 40px 20px; color: #999; text-align: center; }
+</style>
+
+<div class="bar">
+  <button id="convert">Convert selection</button>
+  <button id="copy" class="primary" disabled>复制到公众号</button>
+  <button id="download" disabled>Download .html</button>
+  <label title="Adds a solid gradient behind each color so WeChat dark mode keeps it. WeChat shows a non-blocking darkmode-no-gradient warning on paste.">
+    <input type="checkbox" id="darkSafe" checked> Keep colors in dark mode
+  </label>
+  <div id="status">Select your article frame (vertical auto layout), then Convert.</div>
+</div>
+<ul id="warnings"></ul>
+<div class="phone empty" id="preview">Preview appears here at phone width (360px).</div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  let lastHtml = '', lastName = 'article';
+
+  const convert = () => parent.postMessage({ pluginMessage: { type: 'convert', opts: { darkSafe: $('darkSafe').checked } } }, '*');
+  $('convert').onclick = convert;
+  $('darkSafe').onchange = () => { if (lastHtml) convert(); };
+
+  // Copy the rendered preview as rich HTML (same as copying from a web page).
+  $('copy').onclick = () => {
+    const range = document.createRange();
+    range.selectNodeContents($('preview'));
+    const sel = getSelection();
+    sel.removeAllRanges(); sel.addRange(range);
+    const ok = document.execCommand('copy');
+    sel.removeAllRanges();
+    $('status').textContent = ok ? 'Copied. Paste into the 公众号 editor body (Cmd/Ctrl+V).' : 'Copy failed; select the preview and copy manually.';
+    parent.postMessage({ pluginMessage: { type: 'notify', message: ok ? 'Copied for 公众号' : 'Copy failed' } }, '*');
+  };
+
+  $('download').onclick = () => {
+    const doc = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${lastName}</title></head>` +
+      `<body style="margin:0;background:#ededed;"><div style="max-width:360px;margin:24px auto;background:#fff;">${lastHtml}</div></body></html>`;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([doc], { type: 'text/html' }));
+    a.download = `${lastName.replace(/[\\/:*?"<>|]/g, '_')}.html`;
+    a.click();
+  };
+
+  onmessage = (e) => {
+    const msg = e.data.pluginMessage;
+    if (!msg) return;
+    if (msg.type === 'busy') { $('status').textContent = 'Converting… (exporting images)'; return; }
+    if (msg.type === 'error') {
+      $('status').textContent = msg.message;
+      return;
+    }
+    if (msg.type === 'result') {
+      lastHtml = msg.html; lastName = msg.name;
+      const p = $('preview');
+      p.classList.remove('empty');
+      p.innerHTML = msg.html;
+      $('copy').disabled = $('download').disabled = false;
+      const kb = Math.round(msg.html.length / 1024);
+      $('status').textContent = `"${msg.name}": ${msg.images} image(s), ${kb} KB, scale ×${msg.scale.toFixed(2)}. Ready to copy.`;
+      $('warnings').innerHTML = msg.warnings.map((w) => `<li>${w.replace(/</g, '&lt;')}</li>`).join('');
+    }
+  };
+</script>
