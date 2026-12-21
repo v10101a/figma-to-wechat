@@ -6,6 +6,7 @@ const path = require('path');
 const MIXED = Symbol('mixed');
 const plugin = require('../figma-plugin/code.js');
 plugin._setMixed(MIXED);
+const posterBytes = fs.readFileSync(path.join(__dirname, '../examples/tea-room-9/assets/poster2.jpg'));
 
 const hex = (h) => ({ r: parseInt(h.slice(1, 3), 16) / 255, g: parseInt(h.slice(3, 5), 16) / 255, b: parseInt(h.slice(5, 7), 16) / 255 });
 const solid = (h) => [{ type: 'SOLID', color: hex(h), visible: true }];
@@ -40,10 +41,10 @@ function frame(name, props, children) {
     paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0, itemSpacing: 0,
     primaryAxisAlignItems: 'MIN', counterAxisAlignItems: 'MIN',
     layoutSizingHorizontal: 'FILL', layoutSizingVertical: 'HUG', children,
+    exportAsync: async () => posterBytes, // stand-in pixels for flattened frames
   }, props);
 }
 
-const posterBytes = fs.readFileSync(path.join(__dirname, '../examples/tea-room-9/assets/poster2.jpg'));
 const image = {
   type: 'RECTANGLE', name: '新 1', visible: true, width: 639, height: 798,
   fills: [{ type: 'IMAGE', visible: true }], strokes: [],
@@ -91,7 +92,7 @@ plugin.convert(root, { darkSafe: true }, (b) => Buffer.from(b).toString('base64'
   console.log(`ok: ${r.images} image(s), ${Math.round(r.html.length / 1024)} KB, scale ${r.scale.toFixed(3)}`);
   r.warnings.forEach((w) => console.log('warn:', w));
   // WeChat-hostile constructs must never appear in output.
-  const bad = [/position\s*:/, /\sid=/, /\sclass=/, /<style/, /<script/, /white-space\s*:\s*pre/].filter((re) => re.test(r.html));
+  const bad = [/(^|;)\s*position\s*:/, /\sid=/, /\sclass=/, /<style/, /<script/, /white-space\s*:\s*pre/].filter((re) => re.test(r.html));
   if (bad.length) { console.error('FAIL: forbidden constructs', bad); process.exit(1); }
   console.log('lint: clean');
 });

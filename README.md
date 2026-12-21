@@ -34,6 +34,29 @@ Sizing: make the article frame **750px wide** and set body text at **30px**. On 
 
 Fonts: readers only see fonts installed on their phone, usually PingFang or the system font. The plugin writes your Figma font first, then a fallback of the same kind (sans-serif, serif or monospace). If an exact display font matters, put that text in an `img/…` layer.
 
+## Known limits
+
+The plugin warns about most of these when it converts.
+
+- **The plugin stays faithful by flattening.** When something can't be built in WeChat HTML, the smallest layer containing it becomes one image instead of being dropped. That covers:
+  - overlapping (absolutely positioned) layers, like stickers on photos or highlight bars behind text
+  - shadows and blur
+  - rotation
+  - masks
+  - gradient or image fills
+  - frames without auto layout
+
+  If the flattened layer contains text, that text becomes part of the image, and the plugin warns you. To keep text live, give its frame auto layout and no overlaps.
+- **Image format.** Photos (JPEG sources) and opaque blocks export as small JPGs. Anything that might be transparent (stickers, cut-outs, rounded corners) exports as PNG. Force a format by ending the layer name in `.jpg` or `.png`.
+- **Things floating over the whole article** (absolutely positioned in the root frame) are skipped, since flattening the root would turn the whole post into one long image. Move them into the block they decorate.
+- **Size.** Each image is capped at 1080px wide. The plugin warns about images over about 1.5MB and articles over 8MB in total.
+- **Text highlight.** Figma has no text-highlight style. For a label like "关于茶水间" on white, put that text in its own small auto-layout frame with a white fill.
+- **Text wraps differently.** Readers see a fallback font, so lines break in slightly different places than in Figma. Frames with a fixed height grow to fit rather than clipping.
+- **Proportions, not pixels.** Fixed widths become percentages of the parent. In the desktop editor, which is wider than a phone, the layout stretches but keeps its proportions, and text stays at phone size.
+- **Line breaks.** Enter starts a new paragraph (with paragraph spacing); Shift+Enter is a line break inside the paragraph. Both are kept.
+- **Not supported:** horizontal root frames, interaction or animation (SVG 交互), links (WeChat removes them), nested list levels (they flatten), mixed corner radii, and stroke position (strokes are always drawn inside).
+- **Dark mode.** The background colors hold, but WeChat may still adjust text colors in dark mode. Check the preview.
+
 ## Pasting into 公众号
 
 1. Click **复制到公众号** in the plugin, then paste into the body of a new article in the 公众号 editor.

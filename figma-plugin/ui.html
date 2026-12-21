@@ -16,6 +16,7 @@
 
 <div class="bar">
   <button id="convert">Convert selection</button>
+  <button id="make" title="For free-form frames: builds an auto-layout copy next to it that looks the same">Make convertible copy</button>
   <button id="copy" class="primary" disabled>复制到公众号</button>
   <button id="download" disabled>Download .html</button>
   <label title="Adds a solid gradient behind each color so WeChat dark mode keeps it. WeChat shows a non-blocking darkmode-no-gradient warning on paste.">
@@ -32,6 +33,7 @@
 
   const convert = () => parent.postMessage({ pluginMessage: { type: 'convert', opts: { darkSafe: $('darkSafe').checked } } }, '*');
   $('convert').onclick = convert;
+  $('make').onclick = () => parent.postMessage({ pluginMessage: { type: 'make-convertible' } }, '*');
   $('darkSafe').onchange = () => { if (lastHtml) convert(); };
 
   // Copy the rendered preview as rich HTML (same as copying from a web page).
@@ -55,10 +57,33 @@
     a.click();
   };
 
+  // Average color of each rect in a PNG (the plugin sandbox has no canvas).
+  async function sample(bytes, rects) {
+    const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    const c = document.createElement('canvas');
+    c.width = bmp.width; c.height = bmp.height;
+    const g = c.getContext('2d');
+    g.drawImage(bmp, 0, 0);
+    const colors = rects.map((r) => {
+      const w = Math.max(1, Math.round(r.w)), h = Math.max(1, Math.round(Math.min(r.h, bmp.height - r.y)));
+      const d = g.getImageData(Math.round(r.x), Math.round(r.y), w, h).data;
+      let R = 0, G = 0, B = 0, n = 0;
+      for (let i = 0; i < d.length; i += 16) { if (d[i + 3] < 10) continue; R += d[i]; G += d[i + 1]; B += d[i + 2]; n++; }
+      return n ? { r: R / n / 255, g: G / n / 255, b: B / n / 255 } : { r: 1, g: 1, b: 1 };
+    });
+    parent.postMessage({ pluginMessage: { type: 'sampled', colors } }, '*');
+  }
+
   onmessage = (e) => {
     const msg = e.data.pluginMessage;
     if (!msg) return;
-    if (msg.type === 'busy') { $('status').textContent = 'Converting… (exporting images)'; return; }
+    if (msg.type === 'busy') { $('status').textContent = msg.message || 'Converting… (exporting images)'; return; }
+    if (msg.type === 'sample') { sample(msg.bytes, msg.rects); return; }
+    if (msg.type === 'made') {
+      $('status').textContent = msg.message;
+      $('warnings').innerHTML = msg.warnings.map((w) => `<li>${w.replace(/</g, '&lt;')}</li>`).join('');
+      return;
+    }
     if (msg.type === 'error') {
       $('status').textContent = msg.message;
       return;

@@ -234,29 +234,58 @@ function wrapWithMargin(html, margin) {
   return html.replace(/^<(\w+) style="([^"]*)"/, (m, tag, st) => `<${tag} style="${st}${margin}"`);
 }
 
-function isRasterized(node) {
-  if (/^img[\/:]/i.test(node.name)) return true;
-  if (['VECTOR', 'STAR', 'POLYGON', 'ELLIPSE', 'BOOLEAN_OPERATION', 'GROUP'].includes(node.type)) return true;
-  if (hasImageFill(node) || hasGradientFill(node)) return true;
-  if (['FRAME', 'COMPONENT', 'INSTANCE'].includes(node.type) && (!node.layoutMode || node.layoutMode === 'NONE')) {
-    return 'children' in node && node.children.length > 0;
+const visibleKids = (node) => ('children' in node ? node.children.filter((c) => c.visible !== false) : []);
+const hasEffects = (node) => Array.isArray(node.effects) && node.effects.some((e) => e.visible !== false);
+const isContainer = (node) => ['FRAME', 'COMPONENT', 'INSTANCE', 'GROUP', 'SECTION'].includes(node.type);
+
+// Why a node must become one image to look like Figma (null = it can stay live HTML).
+// Being faithful wins: overlaps, effects and rotation are exported as images
+// instead of dropped. Only the root frame is never flattened (that would be a long image).
+function rasterReason(node) {
+  if (/^img[\/:]/i.test(node.name)) return 'named img/…';
+  if (['VECTOR', 'STAR', 'POLYGON', 'ELLIPSE', 'BOOLEAN_OPERATION', 'GROUP'].includes(node.type)) return node.type === 'GROUP' ? 'it is a group' : 'it is a shape';
+  if (hasImageFill(node)) return 'it has an image fill';
+  if (hasGradientFill(node)) return 'it has a gradient fill';
+  if (node.type === 'TEXT' && node.getStyledTextSegments(['fills']).some((seg) => !solidPaint(seg.fills))) return 'its text has a gradient or image fill';
+  if (node.rotation) return 'it is rotated';
+  if (hasEffects(node)) return 'it has shadow/blur effects';
+  if (isContainer(node)) {
+    const kids = visibleKids(node);
+    if (!kids.length) return null;
+    if (!node.layoutMode || node.layoutMode === 'NONE') return 'it has no auto layout';
+    if (kids.some((c) => c.layoutPositioning === 'ABSOLUTE')) return 'it has absolutely positioned (overlapping) layers';
+    if (kids.some((c) => c.isMask)) return 'it uses a mask';
   }
-  return false;
+  return null;
+}
+const isRasterized = (node) => rasterReason(node) !== null;
+
+// JPG is much smaller, but only safe when nothing in the export is transparent.
+async function pickFormat(node, ctx) {
+  if (/\.png$/i.test(node.name)) return 'PNG';
+  if (/\.jpe?g$/i.test(node.name)) return 'JPG';
+  const square = !node.cornerRadius && !node.rotation && !hasEffects(node);
+  if (!square) return 'PNG';
+  const opaqueSolid = solidPaint(node.fills) && (solidPaint(node.fills).opacity === undefined || solidPaint(node.fills).opacity >= 1);
+  if (opaqueSolid) return 'JPG';
+  const imagePaint = visiblePaints(node.fills).find((p) => p.type === 'IMAGE');
+  if (imagePaint && imagePaint.scaleMode !== 'FIT' && ctx.isJpeg && (await ctx.isJpeg(imagePaint.imageHash))) return 'JPG';
+  return 'PNG'; // stickers, cut-outs, transparent PNG sources
 }
 
 async function imageToHtml(node, ctx, sizing) {
   const displayW = node.width * ctx.scale;
-  const targetW = Math.min(1080, Math.round(displayW * 3));
-  const opaque = hasImageFill(node) || (solidPaint(node.fills) && !node.cornerRadius);
-  const format = /\.png$/i.test(node.name) ? 'PNG' : /\.jpe?g$/i.test(node.name) || opaque ? 'JPG' : 'PNG';
+  const targetW = Math.max(1, Math.min(1080, Math.round(displayW * 3)));
+  const format = await pickFormat(node, ctx);
   const bytes = await node.exportAsync({ format, constraint: { type: 'WIDTH', value: targetW } });
   const src = `data:image/${format === 'JPG' ? 'jpeg' : 'png'};base64,${ctx.base64(bytes)}`;
   const kb = Math.round(bytes.length / 1024);
-  if (kb > 1500) ctx.warn(`"${node.name}" exports to ${kb} KB; WeChat may refuse large pasted images. Name it "*.jpg" or simplify it.`);
+  ctx.totalBytes += bytes.length;
+  if (kb > 1500) ctx.warn(`"${node.name}" exports to ${kb} KB; WeChat may refuse large pasted images. Simplify it, or name it "….jpg" if it has no transparency.`);
   ctx.images += 1;
   const width = /width:|flex:1|align-self:stretch/.test(sizing) ? 'width:100%;' : `width:${r1(displayW)}px;max-width:100%;`;
-  if (['FRAME', 'COMPONENT', 'INSTANCE', 'GROUP'].includes(node.type) && containsText(node)) {
-    ctx.warn(`"${node.name}" became an image (${rasterReason(node)}), so its text is not real text. Use auto layout and a solid fill if the text should stay editable.`);
+  if (isContainer(node) && containsText(node) && !/^img[\/:]/i.test(node.name)) {
+    ctx.warn(`"${node.name}" became an image because ${rasterReason(node)}, so its text is not real text. To keep the text live, use auto layout with no overlapping layers.`);
   }
   return `<section style="margin:0;padding:0;line-height:0;${sizing}">` +
     `<img src="${src}" alt="${escapeHtml(node.name)}" style="display:block;${width}height:auto;margin:0;">` +
@@ -268,27 +297,12 @@ function containsText(node) {
   return 'children' in node && node.children.some((c) => c.visible !== false && containsText(c));
 }
 
-function rasterReason(node) {
-  if (/^img[\/:]/i.test(node.name)) return 'named img/…';
-  if (node.type === 'GROUP') return 'it is a group';
-  if (hasImageFill(node)) return 'it has an image fill';
-  if (hasGradientFill(node)) return 'it has a gradient fill';
-  return 'it has no auto layout';
-}
-
-function warnUnsupported(node, ctx) {
-  const effects = Array.isArray(node.effects) ? node.effects.filter((e) => e.visible !== false) : [];
-  if (effects.length) ctx.warn(`"${node.name}" has shadow/blur effects, which are dropped. Name it "img/…" to keep them as an image.`);
-  if (node.rotation) ctx.warn(`"${node.name}" is rotated; rotation is dropped. Name it "img/…" to keep it as an image.`);
-}
-
 async function nodeToHtml(node, parent, ctx) {
   if (node.visible === false) return '';
   const sizing = childSizing(node, parent, ctx);
-  if (!isRasterized(node)) warnUnsupported(node, ctx);
 
-  if (node.type === 'TEXT') return textToHtml(node, ctx, sizing);
   if (isRasterized(node)) return imageToHtml(node, ctx, sizing);
+  if (node.type === 'TEXT') return textToHtml(node, ctx, sizing);
 
   if (node.type === 'LINE') {
     const stroke = solidPaint(node.strokes);
@@ -307,10 +321,6 @@ async function nodeToHtml(node, parent, ctx) {
   let i = 0;
   for (const child of node.children) {
     if (child.visible === false) continue;
-    if (child.layoutPositioning === 'ABSOLUTE') {
-      ctx.warn(`"${child.name}" in "${node.name}" is absolutely positioned; WeChat strips positioning, so it was skipped. Put it in the auto layout, or flatten the group into an image (name it "img/…").`);
-      continue;
-    }
     const html = await nodeToHtml(child, node, ctx);
     kids.push(wrapWithMargin(html, gapStyle(node, i, ctx)));
     i += 1;
@@ -323,13 +333,13 @@ async function nodeToHtml(node, parent, ctx) {
 // padding (never margin), so no page color shows between blocks.
 async function articleToHtml(root, ctx) {
   if (!root.layoutMode || root.layoutMode === 'NONE' || root.layoutMode === 'HORIZONTAL') {
-    throw new Error('Select a frame with vertical auto layout (Shift+A). Each child becomes one block of the article.');
+    throw new Error('This frame has no vertical auto layout. Click "Make convertible copy" to rebuild it as one, or add auto layout yourself (Shift+A).');
   }
   const fill = solidPaint(root.fills);
   const rootBg = fill ? bg(colorCss(fill), ctx) : '';
   const kids = root.children.filter((c) => c.visible !== false && c.layoutPositioning !== 'ABSOLUTE');
   root.children.filter((c) => c.layoutPositioning === 'ABSOLUTE' && c.visible !== false)
-    .forEach((c) => ctx.warn(`"${c.name}" is absolutely positioned in the root frame and was skipped.`));
+    .forEach((c) => ctx.warn(`"${c.name}" floats over the article (absolutely positioned in the root frame) and was skipped. Move it into the block it decorates; that block will then export as one image.`));
   const alignItems = ALIGN[root.counterAxisAlignItems] || 'flex-start';
   const blocks = [];
   for (let i = 0; i < kids.length; i++) {
@@ -342,6 +352,82 @@ async function articleToHtml(root, ctx) {
   return `<section style="margin:0;padding:0;${rootBg}">${blocks.join('\n')}</section>`;
 }
 
+
+// ---------- "Make convertible copy" for free-form (non auto layout) frames ----------
+//
+// WeChat keeps flat colors and images, but nothing layered (tested: text over a
+// background image and flex overlaps both fail). So a free-form frame is rebuilt
+// top to bottom as bands:
+//   - text that overlaps nothing but full-width background art stays live text,
+//     on a flat color sampled from the art behind it;
+//   - everything else (art, display type, overlapping groups) becomes image bands
+//     cropped from a render of the frame.
+
+function relBox(n, F) {
+  const a = n.absoluteBoundingBox, f = F.absoluteBoundingBox;
+  return { x: a.x - f.x, y: a.y - f.y, w: a.width, h: a.height };
+}
+
+const boxesOverlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+function planBands(F) {
+  const W = F.width, H = F.height;
+  const kids = F.children.filter((k) => k.visible !== false);
+  const items = [];
+  for (const node of kids) {
+    const box = relBox(node, F);
+    const top = Math.max(0, box.y), bottom = Math.min(H, box.y + box.h);
+    if (bottom <= top || box.x >= W || box.x + box.w <= 0) continue;
+    // Full-width non-text layers are background: they go into image bands and the sampled colors.
+    if (node.type !== 'TEXT' && box.w >= 0.9 * W) continue;
+    items.push({ node, box, top, bottom });
+  }
+  for (const it of items) {
+    it.live = it.node.type === 'TEXT' && !/^img[\/:]/i.test(it.node.name) &&
+      !items.some((o) => o !== it && boxesOverlap(it.box, o.box));
+  }
+  items.sort((a, b) => a.top - b.top);
+
+  // Group items whose vertical ranges overlap.
+  const groups = [];
+  for (const it of items) {
+    const g = groups[groups.length - 1];
+    if (g && it.top < g.bottom) { g.items.push(it); g.bottom = Math.max(g.bottom, it.bottom); }
+    else groups.push({ items: [it], top: it.top, bottom: it.bottom });
+  }
+  const notes = [];
+  for (const g of groups) {
+    g.live = g.items.length === 1 && g.items[0].live;
+    if (g.items.length > 1 && g.items.some((i) => i.live)) {
+      notes.push(`Text beside other layers (${g.items.filter((i) => i.live).map((i) => `"${i.node.name.slice(0, 30)}"`).join(', ')}) was flattened into an image band. Stack it above or below them to keep it live.`);
+    }
+  }
+  if (!groups.length) return { bands: [{ kind: 'image', top: 0, bottom: H }], notes };
+
+  // Cut between groups: empty space goes to the image side (it usually holds background art).
+  const cuts = [0];
+  for (let i = 0; i < groups.length - 1; i++) {
+    const a = groups[i], b = groups[i + 1];
+    if (!a.live && b.live) cuts.push(b.top);
+    else if (a.live && !b.live) cuts.push(a.bottom);
+    else cuts.push((a.bottom + b.top) / 2);
+  }
+  cuts.push(H);
+
+  const bands = [];
+  groups.forEach((g, i) => {
+    const band = { kind: g.live ? 'text' : 'image', top: cuts[i], bottom: cuts[i + 1] };
+    if (g.live) {
+      const t = g.items[0];
+      Object.assign(band, { node: t.node, padTop: t.top - band.top, padBottom: band.bottom - t.bottom, padLeft: Math.max(0, t.box.x), padRight: Math.max(0, W - t.box.x - t.box.w) });
+    }
+    const prev = bands[bands.length - 1];
+    if (prev && prev.kind === 'image' && band.kind === 'image') prev.bottom = band.bottom; // fewer seams
+    else bands.push(band);
+  });
+  return { bands, notes };
+}
+
 let _mixed = null;
 function figmaMixed() { return _mixed; }
 
@@ -351,10 +437,14 @@ async function convert(root, opts, base64) {
     scale: ARTICLE_WIDTH / root.width,
     darkSafe: opts.darkSafe !== false,
     base64,
+    isJpeg: opts.isJpeg,
     images: 0,
+    totalBytes: 0,
     warn: (m) => { if (!warnings.includes(m)) warnings.push(m); },
   };
   const html = await articleToHtml(root, ctx);
+  const mb = ctx.totalBytes / 1024 / 1024;
+  if (mb > 8) ctx.warn(`Images total ${mb.toFixed(1)} MB. Very large pastes can fail; split the article or simplify images.`);
   return { html, warnings, images: ctx.images, scale: ctx.scale };
 }
 
@@ -372,6 +462,13 @@ if (typeof figma !== 'undefined') {
     }
     figma.ui.postMessage({ type: 'busy' });
     try {
+      // JPEG sources have no transparency, so they can be exported as small JPGs.
+      opts.isJpeg = async (hash) => {
+        const img = hash && figma.getImageByHash(hash);
+        if (!img) return false;
+        const b = await img.getBytesAsync();
+        return b[0] === 0xff && b[1] === 0xd8;
+      };
       const result = await convert(sel[0], opts, figma.base64Encode);
       figma.ui.postMessage(Object.assign({ type: 'result', name: sel[0].name }, result));
     } catch (e) {
@@ -379,10 +476,104 @@ if (typeof figma !== 'undefined') {
     }
   };
 
+
+  // Ask the UI iframe (which has a canvas) to average colors in regions of a PNG.
+  let sampleResolve = null;
+  const sampleColors = (bytes, rects) => new Promise((resolve) => {
+    sampleResolve = resolve;
+    figma.ui.postMessage({ type: 'sample', bytes, rects });
+  });
+
+  const makeConvertible = async () => {
+    const sel = figma.currentPage.selection;
+    const F = sel[0];
+    if (sel.length !== 1 || F.type !== 'FRAME') {
+      figma.ui.postMessage({ type: 'error', message: 'Select one free-form frame, then click Make convertible copy.' });
+      return;
+    }
+    if (F.layoutMode && F.layoutMode !== 'NONE') {
+      figma.ui.postMessage({ type: 'error', message: 'This frame already uses auto layout; Convert it directly.' });
+      return;
+    }
+    figma.ui.postMessage({ type: 'busy', message: 'Building an auto-layout copy…' });
+    try {
+      const W = F.width, H = F.height;
+      const { bands, notes } = planBands(F);
+      const liveNodes = bands.filter((b) => b.kind === 'text').map((b) => b.node);
+
+      // Render the frame without the live text: image bands crop from it, text bands sample it.
+      const clone = F.clone();
+      F.children.forEach((c, i) => { if (liveNodes.includes(c)) clone.children[i].visible = false; });
+      const scale = Math.min(1, 4096 / H, 4096 / W);
+      const png = await clone.exportAsync({ format: 'PNG', constraint: { type: 'SCALE', value: scale } });
+      clone.remove();
+      const imageHash = figma.createImage(png).hash;
+
+      const textBands = bands.filter((b) => b.kind === 'text');
+      const colors = textBands.length
+        ? await sampleColors(png, textBands.map((b) => ({ x: 0, y: b.top * scale, w: W * scale, h: (b.bottom - b.top) * scale })))
+        : [];
+
+      const out = figma.createFrame();
+      out.name = `${F.name} (convertible)`;
+      out.resize(W, H);
+      out.x = F.x + W + 200;
+      out.y = F.y;
+      out.fills = JSON.parse(JSON.stringify(F.fills));
+      out.layoutMode = 'VERTICAL';
+      out.primaryAxisSizingMode = 'AUTO';
+      out.counterAxisSizingMode = 'FIXED';
+      out.itemSpacing = 0;
+      if (F.parent) F.parent.appendChild(out);
+      const opaqueRoot = solidPaint(F.fills) && !(solidPaint(F.fills).opacity < 1);
+
+      let n = 0, t = 0;
+      for (const band of bands) {
+        const h = band.bottom - band.top;
+        if (h < 0.5) continue;
+        if (band.kind === 'image') {
+          const r = figma.createRectangle();
+          r.name = `img/band-${++n}${opaqueRoot ? '.jpg' : ''}`;
+          r.resize(W, h);
+          r.fills = [{ type: 'IMAGE', imageHash, scaleMode: 'CROP', imageTransform: [[1, 0, 0], [0, h / H, band.top / H]] }];
+          out.appendChild(r);
+          r.layoutSizingHorizontal = 'FILL';
+        } else {
+          const c = colors[t++];
+          const box = figma.createFrame();
+          box.name = `text band ${t}`;
+          box.layoutMode = 'VERTICAL';
+          box.primaryAxisSizingMode = 'AUTO';
+          box.fills = [{ type: 'SOLID', color: c }];
+          box.paddingTop = band.padTop; box.paddingBottom = band.padBottom;
+          box.paddingLeft = band.padLeft; box.paddingRight = band.padRight;
+          out.appendChild(box);
+          box.layoutSizingHorizontal = 'FILL';
+          const text = band.node.clone();
+          await Promise.all(text.getRangeAllFontNames(0, text.characters.length).map((f) => figma.loadFontAsync(f)));
+          box.appendChild(text);
+          text.layoutSizingHorizontal = 'FILL';
+          text.textAutoResize = 'HEIGHT';
+        }
+      }
+      figma.currentPage.selection = [out];
+      figma.viewport.scrollAndZoomIntoView([F, out]);
+      figma.ui.postMessage({
+        type: 'made',
+        message: `Made "${out.name}": ${t} live text band(s), ${n} image band(s). Check it, adjust if needed, then Convert it.`,
+        warnings: notes.concat(t ? ['Text bands use a flat color sampled from the art behind them (WeChat cannot layer text over images). Change the band fill if the seam shows.'] : ['No standalone text found, so the whole frame is images. Move body text away from overlapping layers to keep it live.']),
+      });
+    } catch (e) {
+      figma.ui.postMessage({ type: 'error', message: String(e && e.message ? e.message : e) });
+    }
+  };
+
   figma.ui.onmessage = (msg) => {
     if (msg.type === 'convert') run(msg.opts || {});
+    if (msg.type === 'make-convertible') makeConvertible();
+    if (msg.type === 'sampled' && sampleResolve) { sampleResolve(msg.colors); sampleResolve = null; }
     if (msg.type === 'notify') figma.notify(msg.message);
   };
 } else if (typeof module !== 'undefined') {
-  module.exports = { convert, _setMixed: (m) => { _mixed = m; } };
+  module.exports = { convert, planBands, _setMixed: (m) => { _mixed = m; } };
 }

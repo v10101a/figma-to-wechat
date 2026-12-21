@@ -88,7 +88,7 @@ function lint(root) {
     if (el.id) issues.push(`id="${el.id}" on <${tag}> will be removed`);
     if (el.className && typeof el.className === 'string') issues.push(`class on <${tag}> has no effect (no stylesheets)`);
     const st = el.getAttribute('style') || '';
-    if (/position\s*:/.test(st)) issues.push(`position on <${tag}> will be removed`);
+    if (/(^|;)\s*position\s*:/.test(st)) issues.push(`position on <${tag}> will be removed`);
     if (/margin[^:;]*:\s*-/.test(st)) issues.push(`negative margin on <${tag}>: full-bleed experiment, WeChat may strip it (then you get white side margins)`);
     if (/white-space\s*:\s*pre/.test(st)) issues.push(`white-space:pre on <${tag}>: WeChat collapses line breaks (the ASCII tree lesson)`);
     if (tag === 'a' && !/mp\.weixin\.qq\.com/.test(el.getAttribute('href') || '')) issues.push(`external link will lose its href`);
