@@ -22,6 +22,9 @@
   <label title="Adds a solid gradient behind each color so WeChat dark mode keeps it. WeChat shows a non-blocking darkmode-no-gradient warning on paste.">
     <input type="checkbox" id="darkSafe" checked> Keep colors in dark mode
   </label>
+  <label title="WeChat dark mode always turns light backgrounds dark. This exports light sections that contain text as images so they stay as designed. Their text is no longer real text.">
+    <input type="checkbox" id="keepLight"> Keep light sections light (as images)
+  </label>
   <div id="status">Select your article frame (vertical auto layout), then Convert.</div>
 </div>
 <ul id="warnings"></ul>
@@ -29,22 +32,39 @@
 
 <script>
   const $ = (id) => document.getElementById(id);
-  let lastHtml = '', lastName = 'article';
+  let lastHtml = '', lastName = 'article', lastNodeId = null;
 
-  const convert = () => parent.postMessage({ pluginMessage: { type: 'convert', opts: { darkSafe: $('darkSafe').checked } } }, '*');
-  $('convert').onclick = convert;
+  // sameFrame: option changes re-convert the frame already shown, not the current selection.
+  const convert = (sameFrame) => {
+    $('preview').style.opacity = '0.4'; // stale until the new result arrives
+    $('copy').disabled = true;
+    parent.postMessage({ pluginMessage: { type: 'convert', opts: {
+      darkSafe: $('darkSafe').checked, keepLight: $('keepLight').checked,
+      nodeId: sameFrame ? lastNodeId : undefined,
+    } } }, '*');
+  };
+  $('convert').onclick = () => convert(false);
   $('make').onclick = () => parent.postMessage({ pluginMessage: { type: 'make-convertible' } }, '*');
-  $('darkSafe').onchange = () => { if (lastHtml) convert(); };
+  $('darkSafe').onchange = () => { if (lastHtml) convert(true); };
+  $('keepLight').onchange = () => { if (lastHtml) convert(true); };
 
-  // Copy the rendered preview as rich HTML (same as copying from a web page).
-  $('copy').onclick = () => {
-    const range = document.createRange();
-    range.selectNodeContents($('preview'));
-    const sel = getSelection();
-    sel.removeAllRanges(); sel.addRange(range);
+  // Put our exact HTML on the clipboard. Copying a DOM selection instead lets the
+  // browser bake on-screen sizes into the markup (everything got pinned to the
+  // preview's 360px width in WeChat).
+  function copyHtml(html, text) {
+    const onCopy = (e) => {
+      e.clipboardData.setData('text/html', html);
+      e.clipboardData.setData('text/plain', text);
+      e.preventDefault();
+    };
+    document.addEventListener('copy', onCopy);
     const ok = document.execCommand('copy');
-    sel.removeAllRanges();
-    $('status').textContent = ok ? 'Copied. Paste into the 公众号 editor body (Cmd/Ctrl+V).' : 'Copy failed; select the preview and copy manually.';
+    document.removeEventListener('copy', onCopy);
+    return ok;
+  }
+  $('copy').onclick = () => {
+    const ok = copyHtml(lastHtml, $('preview').innerText);
+    $('status').textContent = ok ? 'Copied. Paste into the 公众号 editor body (Cmd/Ctrl+V).' : 'Copy failed; use Download .html, open it and copy from there.';
     parent.postMessage({ pluginMessage: { type: 'notify', message: ok ? 'Copied for 公众号' : 'Copy failed' } }, '*');
   };
 
@@ -85,11 +105,19 @@
       return;
     }
     if (msg.type === 'error') {
+      // Never leave an old result copyable after a failed run.
+      lastHtml = '';
+      $('preview').style.opacity = '1';
+      $('preview').classList.add('empty');
+      $('preview').textContent = 'No preview: ' + msg.message;
+      $('copy').disabled = $('download').disabled = true;
       $('status').textContent = msg.message;
+      $('warnings').innerHTML = '';
       return;
     }
     if (msg.type === 'result') {
-      lastHtml = msg.html; lastName = msg.name;
+      lastHtml = msg.html; lastName = msg.name; lastNodeId = msg.nodeId;
+      $('preview').style.opacity = '1';
       const p = $('preview');
       p.classList.remove('empty');
       p.innerHTML = msg.html;

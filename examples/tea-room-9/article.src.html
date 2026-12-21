@@ -103,21 +103,18 @@ document.getElementById('lint').textContent = issues.length
   : 'WeChat lint: clean (images embedded, uploaded by WeChat on paste)';
 
 // Copy the rendered DOM as rich HTML.
+// Put the exact article HTML on the clipboard (copying a DOM selection bakes on-screen widths in).
 document.getElementById('copy').onclick = () => {
   const clone = article.cloneNode(true);
   clone.removeAttribute('data-wx');
-  const holder = document.createElement('div');
-  holder.style.cssText = 'position:fixed;left:-9999px;top:0;';
-  holder.appendChild(clone);
-  document.body.appendChild(holder);
-  const range = document.createRange();
-  range.selectNodeContents(holder);
-  const sel = getSelection();
-  sel.removeAllRanges();
-  sel.addRange(range);
+  const onCopy = (e) => {
+    e.clipboardData.setData('text/html', clone.outerHTML);
+    e.clipboardData.setData('text/plain', article.innerText);
+    e.preventDefault();
+  };
+  document.addEventListener('copy', onCopy);
   const ok = document.execCommand('copy');
-  sel.removeAllRanges();
-  holder.remove();
+  document.removeEventListener('copy', onCopy);
   document.getElementById('status').textContent = ok
     ? 'Copied. Paste into the 公众号 editor (Cmd+V).'
     : 'Copy failed. Select the article manually and copy.';

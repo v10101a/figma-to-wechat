@@ -34,6 +34,18 @@ Sizing: make the article frame **750px wide** and set body text at **30px**. On 
 
 Fonts: readers only see fonts installed on their phone, usually PingFang or the system font. The plugin writes your Figma font first, then a fallback of the same kind (sans-serif, serif or monospace). If an exact display font matters, put that text in an `img/…` layer.
 
+## Free-form frames (no auto layout)
+
+Select the frame and click **Make convertible copy**. The plugin builds an auto-layout copy next to the original; it doesn't change your original. It works top to bottom:
+
+- **Text that overlaps nothing** (body paragraphs) stays real text, with its margins kept, on a **flat color sampled from the art behind it**.
+- **Everything else** (illustrations, display type, overlapping groups) becomes image bands cropped from a render of the frame. Any space between bands goes to the image side, so gradients and art stay intact.
+- Full-width background layers count as background: they appear in the image bands and in the sampled colors.
+
+Check the copy, adjust it if needed (for example change a text band's fill if the seam with the image above shows), then select it and click **Convert selection**.
+
+Why a flat color: WeChat can't layer text over an image. Pasting showed that both a CSS `background-image` and flex overlap tricks are removed. So text that should stay live needs to sit apart from the art. Text placed beside or on top of other layers is flattened into the image, and the plugin says so.
+
 ## Known limits
 
 The plugin warns about most of these when it converts.
@@ -62,14 +74,17 @@ The plugin warns about most of these when it converts.
 1. Click **复制到公众号** in the plugin, then paste into the body of a new article in the 公众号 editor.
 2. Images are embedded in the copied HTML, and WeChat uploads them when you paste. Exports over about 1.5MB get a warning; name the layer `*.jpg` to shrink it.
 3. With "Keep colors in dark mode" on, WeChat shows a **内容结构检测 `darkmode-no-gradient`** notice. It doesn't block anything; click **继续插入**. Turn the option off if you'd rather let dark mode recolor the backgrounds.
-4. Always check the phone preview in **both light and dark mode** before publishing.
+4. **Keep light sections light (as images)** is off by default. WeChat dark mode always turns light backgrounds dark and dark text light, whatever the CSS. With this on, each block that has a light background and contains text is exported as one image, background included, so it looks the same in both modes. Darker colors (deep red and the like) stay live text. The trade-off is that those blocks' text is no longer real: readers can't copy it and search can't find it.
+5. Always check the phone preview in **both light and dark mode** before publishing.
 
 ## WeChat rules (learned by testing, not from official docs)
 
 - Only inline `style` survives. `<style>`, classes, ids, scripts, forms and CSS `position` are removed.
 - Line breaks inside `white-space: pre` collapse. Write each line as its own paragraph, with `&nbsp;` for spaces.
-- Background colors, `font-family`, flexbox and borders survive.
-- Dark mode recolors `background-color` (red turns grey) but leaves `background-image` alone, so the plugin adds a one-color gradient.
+- Background colors, `font-family`, flexbox and borders survive. Fill-width blocks and images also get `width:100%`, like 公众号's 自适应.
+- Copy the exact HTML to the clipboard (the plugin does). Copying a rendered selection lets the browser bake on-screen widths in. If a paste comes out narrow, paste again into a fresh draft.
+- Dark mode always turns light backgrounds dark, and dark text light, even through gradients. Only images keep their colors. Strong, darker colors such as deep red barely change.
+- Dark mode recolors `background-color`. The plugin also adds a one-color `background-image` gradient, which keeps saturated colors such as deep red but not white or light colors.
 - The outermost wrapper may be removed on paste. Each top-level block therefore repaints the background and uses padding rather than margins, so no white shows between blocks.
 - External links lose their `href`. Write URLs as text, or use 阅读原文.
 - The page around the article (headline, author line, comments) always uses WeChat's own white or black.

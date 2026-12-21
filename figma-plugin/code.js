@@ -10,7 +10,9 @@ const ARTICLE_WIDTH = 360; // CSS px a 公众号 article body is on a typical ph
 // ---------- small helpers ----------
 
 const r1 = (n) => Math.round(n * 10) / 10;
-const px = (n, ctx) => `${r1(n * ctx.scale)}px`;
+// Figma returns a symbol (figma.mixed) when a property varies within a layer; treat non-numbers as 0.
+const num = (n) => (typeof n === 'number' && isFinite(n) ? n : 0);
+const px = (n, ctx) => `${r1(num(n) * ctx.scale)}px`;
 
 function colorCss(paint) {
   const { r, g, b } = paint.color;
@@ -112,7 +114,9 @@ function spanStyle(seg, ctx) {
 
 function textToHtml(node, ctx, sizing) {
   const fields = ['fontSize', 'fontName', 'fills', 'textDecoration', 'letterSpacing', 'lineHeight', 'hyperlink', 'listOptions', 'textCase'];
-  const segs = node.getStyledTextSegments(fields);
+  let segs;
+  try { segs = node.getStyledTextSegments(fields.concat(['paragraphSpacing'])); } // newer Figma: per-paragraph spacing
+  catch (e) { segs = node.getStyledTextSegments(fields); }
 
   // Split styled segments into paragraphs on \n.
   const paras = [[]];
@@ -126,14 +130,15 @@ function textToHtml(node, ctx, sizing) {
   }
 
   const align = { LEFT: 'left', CENTER: 'center', RIGHT: 'right', JUSTIFIED: 'justify' }[node.textAlignHorizontal] || 'left';
-  const paraGap = node.paragraphSpacing ? px(node.paragraphSpacing, ctx) : '0';
+  const nodeGap = num(node.paragraphSpacing);
   let ordered = 0;
   const out = [];
 
   paras.forEach((para) => {
     const first = para[0] || para.firstSeg || segs[0];
     if (!first) return;
-    const base = `margin:0 0 ${paraGap} 0;padding:0;text-align:${align};` + lineHeightCss(first.lineHeight, first.fontSize, ctx);
+    const gap = typeof first.paragraphSpacing === 'number' ? first.paragraphSpacing : nodeGap;
+    const base = `margin:0 0 ${px(gap, ctx)} 0;padding:0;text-align:${align};` + lineHeightCss(first.lineHeight, first.fontSize, ctx);
     const inner = para.length
       // Shift+Enter in Figma is a soft break (U+2028): same paragraph, new line.
       ? para.map((seg) => `<span style="${spanStyle(seg, ctx)}">${seg.characters.split('\u2028').map((t) => keepSpaces(escapeHtml(t))).join('<br>')}</span>`).join('')
@@ -180,7 +185,8 @@ function childSizing(child, parent, ctx) {
     else if (child.type !== 'TEXT') s += 'flex-shrink:0;';
     if (v === 'FILL' || child.layoutAlign === 'STRETCH') s += 'align-self:stretch;';
   } else {
-    if (h === 'FILL' || child.layoutAlign === 'STRETCH') s += 'align-self:stretch;';
+    // Fill-width children get an explicit width:100% (like 公众号's 自适应) as well as stretch.
+    if (h === 'FILL' || child.layoutAlign === 'STRETCH') s += 'align-self:stretch;width:100%;';
     else if (h === 'FIXED') s += widthCss(child, parent, ctx);
     if (v === 'FILL' || child.layoutGrow === 1) s += 'flex:1;';
   }
@@ -273,21 +279,28 @@ async function pickFormat(node, ctx) {
   return 'PNG'; // stickers, cut-outs, transparent PNG sources
 }
 
-async function imageToHtml(node, ctx, sizing) {
+async function imageToHtml(node, ctx, sizing, onBackground) {
   const displayW = node.width * ctx.scale;
   const targetW = Math.max(1, Math.min(1080, Math.round(displayW * 3)));
-  const format = await pickFormat(node, ctx);
-  const bytes = await node.exportAsync({ format, constraint: { type: 'WIDTH', value: targetW } });
+  const constraint = { type: 'WIDTH', value: targetW };
+  // onBackground: export over the light color behind it, as an opaque JPG (keep-light mode).
+  const format = onBackground ? 'JPG' : await pickFormat(node, ctx);
+  const bytes = onBackground && ctx.exportOnBackground
+    ? await ctx.exportOnBackground(node, onBackground, constraint)
+    : await node.exportAsync({ format, constraint });
   const src = `data:image/${format === 'JPG' ? 'jpeg' : 'png'};base64,${ctx.base64(bytes)}`;
   const kb = Math.round(bytes.length / 1024);
   ctx.totalBytes += bytes.length;
   if (kb > 1500) ctx.warn(`"${node.name}" exports to ${kb} KB; WeChat may refuse large pasted images. Simplify it, or name it "….jpg" if it has no transparency.`);
   ctx.images += 1;
-  const width = /width:|flex:1|align-self:stretch/.test(sizing) ? 'width:100%;' : `width:${r1(displayW)}px;max-width:100%;`;
-  if (isContainer(node) && containsText(node) && !/^img[\/:]/i.test(node.name)) {
+  // Like 公众号's 自适应: the image fills its box. The box itself carries any narrower width.
+  const hugInRow = !/width:|flex:1/.test(sizing) && /flex-shrink:0/.test(sizing);
+  const width = hugInRow ? `width:${r1(displayW)}px;max-width:100%;` : 'width:100%;';
+  if (onBackground) ctx.keptLight += 1;
+  else if (isContainer(node) && containsText(node) && !/^img[\/:]/i.test(node.name)) {
     ctx.warn(`"${node.name}" became an image because ${rasterReason(node)}, so its text is not real text. To keep the text live, use auto layout with no overlapping layers.`);
   }
-  return `<section style="margin:0;padding:0;line-height:0;${sizing}">` +
+  return `<section style="margin:0;padding:0;box-sizing:border-box;line-height:0;${sizing}">` +
     `<img src="${src}" alt="${escapeHtml(node.name)}" style="display:block;${width}height:auto;margin:0;">` +
     `</section>`;
 }
@@ -297,10 +310,26 @@ function containsText(node) {
   return 'children' in node && node.children.some((c) => c.visible !== false && containsText(c));
 }
 
-async function nodeToHtml(node, parent, ctx) {
+// Dark mode flips light backgrounds and dark text whatever the CSS (tested), but never
+// images. So in keep-light mode, the topmost block that sits on a light color and
+// contains text is exported as one image, background included.
+const WHITE = { type: 'SOLID', color: { r: 1, g: 1, b: 1 } };
+function isLight(paint) {
+  const { r, g, b } = paint.color;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55;
+}
+function ownBackground(node) {
+  if (node.type === 'TEXT') return null; // a text fill is its text color
+  const p = solidPaint(node.fills);
+  return p && (p.opacity === undefined || p.opacity >= 1) ? p : null;
+}
+
+async function nodeToHtml(node, parent, ctx, behind) {
   if (node.visible === false) return '';
   const sizing = childSizing(node, parent, ctx);
+  const here = ownBackground(node) || behind;
 
+  if (ctx.keepLight && here && isLight(here) && containsText(node)) return imageToHtml(node, ctx, sizing, here);
   if (isRasterized(node)) return imageToHtml(node, ctx, sizing);
   if (node.type === 'TEXT') return textToHtml(node, ctx, sizing);
 
@@ -321,7 +350,7 @@ async function nodeToHtml(node, parent, ctx) {
   let i = 0;
   for (const child of node.children) {
     if (child.visible === false) continue;
-    const html = await nodeToHtml(child, node, ctx);
+    const html = await nodeToHtml(child, node, ctx, here);
     kids.push(wrapWithMargin(html, gapStyle(node, i, ctx)));
     i += 1;
   }
@@ -346,7 +375,7 @@ async function articleToHtml(root, ctx) {
     const top = i === 0 ? root.paddingTop || 0 : root.primaryAxisAlignItems === 'SPACE_BETWEEN' ? 0 : root.itemSpacing || 0;
     const bottom = i === kids.length - 1 ? root.paddingBottom || 0 : 0;
     const pad = `padding:${px(top, ctx)} ${px(root.paddingRight || 0, ctx)} ${px(bottom, ctx)} ${px(root.paddingLeft || 0, ctx)};`;
-    const inner = await nodeToHtml(kids[i], root, ctx);
+    const inner = await nodeToHtml(kids[i], root, ctx, ownBackground(root) || WHITE);
     blocks.push(`<section style="margin:0;box-sizing:border-box;${rootBg}${pad}display:flex;flex-direction:column;align-items:${alignItems};">${inner}</section>`);
   }
   return `<section style="margin:0;padding:0;${rootBg}">${blocks.join('\n')}</section>`;
@@ -438,11 +467,15 @@ async function convert(root, opts, base64) {
     darkSafe: opts.darkSafe !== false,
     base64,
     isJpeg: opts.isJpeg,
+    keepLight: !!opts.keepLight,
+    exportOnBackground: opts.exportOnBackground,
+    keptLight: 0,
     images: 0,
     totalBytes: 0,
     warn: (m) => { if (!warnings.includes(m)) warnings.push(m); },
   };
   const html = await articleToHtml(root, ctx);
+  if (ctx.keptLight) ctx.warn(`Kept ${ctx.keptLight} light section(s) light in dark mode by turning them into images. Their text is not real text (readers can't copy it, search can't find it).`);
   const mb = ctx.totalBytes / 1024 / 1024;
   if (mb > 8) ctx.warn(`Images total ${mb.toFixed(1)} MB. Very large pastes can fail; split the article or simplify images.`);
   return { html, warnings, images: ctx.images, scale: ctx.scale };
@@ -452,14 +485,22 @@ async function convert(root, opts, base64) {
 
 if (typeof figma !== 'undefined') {
   _mixed = figma.mixed;
+  const ownBackgroundForPlugin = (n) => ownBackground(n);
   figma.showUI(__html__, { width: 440, height: 760, themeColors: true });
 
   const run = async (opts) => {
-    const sel = figma.currentPage.selection;
-    if (sel.length !== 1 || !('children' in sel[0])) {
-      figma.ui.postMessage({ type: 'error', message: 'Select one article frame (vertical auto layout), then click Convert.' });
-      return;
+    // Re-runs from the option checkboxes convert the same frame as before, whatever is
+    // selected now; the Convert button uses the current selection.
+    let target = opts.nodeId ? await figma.getNodeByIdAsync(opts.nodeId) : null;
+    if (!target) {
+      const sel = figma.currentPage.selection;
+      if (sel.length !== 1 || !('children' in sel[0])) {
+        figma.ui.postMessage({ type: 'error', message: 'Select one article frame (vertical auto layout), then click Convert.' });
+        return;
+      }
+      target = sel[0];
     }
+    const sel = [target];
     figma.ui.postMessage({ type: 'busy' });
     try {
       // JPEG sources have no transparency, so they can be exported as small JPGs.
@@ -469,8 +510,24 @@ if (typeof figma !== 'undefined') {
         const b = await img.getBytesAsync();
         return b[0] === 0xff && b[1] === 0xd8;
       };
+      opts.exportOnBackground = async (node, paint, constraint) => {
+        const copy = node.clone();
+        let tmp = copy;
+        if (node.type === 'TEXT' || !('fills' in node)) {
+          tmp = figma.createFrame();
+          tmp.resize(node.width, node.height);
+          tmp.appendChild(copy);
+          copy.x = 0; copy.y = 0;
+        } else {
+          figma.currentPage.appendChild(copy); // off the user's auto layout
+        }
+        if (!ownBackgroundForPlugin(tmp)) tmp.fills = [{ type: 'SOLID', color: paint.color }];
+        tmp.x = -100000; tmp.y = -100000;
+        try { return await tmp.exportAsync({ format: 'JPG', constraint }); }
+        finally { tmp.remove(); }
+      };
       const result = await convert(sel[0], opts, figma.base64Encode);
-      figma.ui.postMessage(Object.assign({ type: 'result', name: sel[0].name }, result));
+      figma.ui.postMessage(Object.assign({ type: 'result', name: target.name, nodeId: target.id }, result));
     } catch (e) {
       figma.ui.postMessage({ type: 'error', message: String(e && e.message ? e.message : e) });
     }

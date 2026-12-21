@@ -27,9 +27,10 @@ function text(name, runs, extra = {}) {
     hyperlink: null,
     listOptions: { type: o.list || 'NONE' },
     textCase: 'ORIGINAL',
+    paragraphSpacing: o.pgap === undefined ? 0 : o.pgap,
   }));
   return Object.assign({
-    type: 'TEXT', name, visible: true, textAlignHorizontal: 'LEFT', paragraphSpacing: 0,
+    type: 'TEXT', name, visible: true, textAlignHorizontal: 'LEFT', paragraphSpacing: MIXED, // varies per paragraph, like the essay in Frame 75
     layoutSizingHorizontal: 'FILL', layoutSizingVertical: 'HUG',
     getStyledTextSegments: () => segs,
   }, extra);
@@ -40,7 +41,7 @@ function frame(name, props, children) {
     type: 'FRAME', name, visible: true, fills: [], strokes: [], layoutMode: 'VERTICAL',
     paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0, itemSpacing: 0,
     primaryAxisAlignItems: 'MIN', counterAxisAlignItems: 'MIN',
-    layoutSizingHorizontal: 'FILL', layoutSizingVertical: 'HUG', children,
+    layoutSizingHorizontal: 'FILL', layoutSizingVertical: 'HUG', children, cornerRadius: MIXED,
     exportAsync: async () => posterBytes, // stand-in pixels for flattened frames
   }, props);
 }
@@ -94,5 +95,14 @@ plugin.convert(root, { darkSafe: true }, (b) => Buffer.from(b).toString('base64'
   // WeChat-hostile constructs must never appear in output.
   const bad = [/(^|;)\s*position\s*:/, /\sid=/, /\sclass=/, /<style/, /<script/, /white-space\s*:\s*pre/].filter((re) => re.test(r.html));
   if (bad.length) { console.error('FAIL: forbidden constructs', bad); process.exit(1); }
+  if ((r.html.match(/<img [^>]*>/g) || []).some((m) => !/width:100%/.test(m))) { console.error('FAIL: image not 自适应 (width:100%)'); process.exit(1); }
   console.log('lint: clean');
+});
+
+plugin.convert(root, { darkSafe: true, keepLight: true }, (b) => Buffer.from(b).toString('base64')).then((r) => {
+  const grey = /ad132d/.test(r.html) && !/关于茶水间/.test(r.html);
+  const redLive = /大家好久不见/.test(r.html);
+  console.log(grey && redLive ? 'keep-light: PASS (light grey section is an image, red section stays live text)' : 'keep-light: FAIL');
+  r.warnings.filter((w) => /light/.test(w)).forEach((w) => console.log('warn:', w));
+  if (!(grey && redLive)) process.exit(1);
 });

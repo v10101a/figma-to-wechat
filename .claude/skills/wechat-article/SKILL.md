@@ -23,11 +23,14 @@ When the plugin's output is wrong, fix `figma-plugin/code.js`, then run `node te
 ## Rules for the HTML (all confirmed by real pastes)
 
 - Inline `style` only. No classes, ids, `<style>`, scripts or CSS `position`. Use `<section>` and `<p>`.
+- Full-width blocks and images get an explicit `width:100%` (like 自适应). Copy by setting `text/html` on the clipboard; never copy a rendered selection.
+- Dark mode recolors light backgrounds and dark text no matter what (tested: plain colors and every gradient variant). Only images are untouched. Saturated darker colors such as deep red survive with the gradient trick.
 - Layout: flex only. Turn Figma spacing into margins inside a block; never use `gap` or negative margins.
 - Every top-level block repaints the article background and uses padding (not margin) for vertical spacing. WeChat may unwrap the outer container, and gaps would show the page color.
 - Dark mode: give every background color both `background-color:X;background-image:linear-gradient(X,X);`. WeChat then shows a non-blocking `darkmode-no-gradient` notice; the user clicks 继续插入.
 - Multi-line text and ASCII art: one `<p>` per line, with leading or repeated spaces as `&nbsp;`. `white-space:pre` collapses.
-- Layered decoration (stickers over photos and the like): one exported image, never overlapping live elements.
+- Nothing can be layered. Text over a `background-image` loses the image, and flex overlap (`margin-left:-100%`) loses the text; both were tested in real pastes. Layered decoration becomes one exported image. Live text sits on a flat color; sample it from the art behind it.
+- Free-form (non auto layout) frames: the plugin's "Make convertible copy" turns them into image bands plus live-text bands (`planBands` in `figma-plugin/code.js`; test with `node test/bands-run.js`).
 - Images: embed as base64 JPG (WeChat uploads them on paste); keep each under about 1MB.
 - External links lose their `href`: show the URL as text.
 
